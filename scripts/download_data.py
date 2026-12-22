@@ -1,10 +1,14 @@
 """Automated dataset & test video downloader (no paid APIs).
 
-Downloads ~130 distinct CC-licensed images per class (standing, walking) into
-data/raw/{class}/ using the Wikimedia Commons API (primary) with icrawler
-fallback, then acquires a short test clip as data/test_video.mp4 via yt-dlp.
-If video download fails, assemble_fallback_video() builds a smooth 20-second
-data/test_video.mp4 from held-out validation images.
+Downloads ~130 distinct CC-licensed modern human photos per class (standing,
+walking) into data/raw/{class}/ using the Wikimedia Commons API with strict
+non-photo/statue/archival filtering and cross-class MD5 deduplication.
+
+For data/test_video.mp4:
+1. Tries yt-dlp for a short Creative Commons clip (capped at 720p).
+2. Falls back to OpenCV's official pedestrian street surveillance sample
+   (vtest.avi), trimmed to 25 seconds and transcoded to data/test_video.mp4.
+3. If offline, assembles a smooth 20s clip from held-out images.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -32,31 +37,87 @@ WIKIMEDIA_QUERIES: dict[str, list[str]] = {
         "man standing portrait full length",
         "woman standing full body outdoors",
         "person standing street portrait",
-        "soldier standing attention",
+        "police officer standing street",
         "worker standing outdoors",
         "tourist standing photo",
+        "athlete standing field",
+        "speaker standing stage full body",
+        "student standing campus",
+        "guard standing outdoors",
+        "man standing outdoors",
+        "woman standing outdoors",
+        "person standing park",
+        "man standing street",
+        "woman standing street",
     ],
     "walking": [
         "pedestrian walking street",
         "person walking sidewalk",
-        "man walking street photo",
+        "man walking street",
         "woman walking park",
         "people walking crosswalk",
         "hiker walking trail",
+        "commuter walking sidewalk",
+        "pedestrians walking city",
+        "tourists walking street",
+        "couple walking outdoors",
+        "woman walking street",
+        "man walking sidewalk",
+        "person walking bridge",
+        "people walking market",
     ],
 }
+
+BAD_TITLE_KEYWORDS = (
+    "statue",
+    "sculpture",
+    "monument",
+    "bronze",
+    "marble",
+    "bust",
+    "painting",
+    "drawing",
+    "sketch",
+    "engraving",
+    "illustration",
+    "cartoon",
+    "logo",
+    "icon",
+    "sign",
+    "crossing",
+    "map",
+    "poster",
+    "plaque",
+    "grave",
+    "tomb",
+    "lccn",
+    "vintage",
+    "museum",
+    "mannequin",
+    "figurine",
+    "doll",
+    "diagram",
+    "stamp",
+    "coin",
+)
 
 VIDEO_SEARCH_QUERIES = [
     "ytsearch3:person walking street creative commons short clip",
     "ytsearch3:pedestrians walking standing sidewalk stock video free",
 ]
 
+OPENCV_SAMPLE_VIDEO_URL = "https://github.com/opencv/opencv/raw/4.x/samples/data/vtest.avi"
 TARGET_RAW_PER_CLASS = 130
 
 
 def count_images(folder: Path) -> int:
     exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
     return sum(1 for p in folder.iterdir() if p.is_file() and p.suffix.lower() in exts)
+
+
+def _is_valid_photo_title(title: str) -> bool:
+    low = title.lower()
+    return not any(tok in low for tok in BAD_TITLE_KEYWORDS)
 
 
 def fetch_wikimedia_urls(query: str, limit: int = 50) -> list[str]:
@@ -83,16 +144,18 @@ def fetch_wikimedia_urls(query: str, limit: int = 50) -> list[str]:
     pages = data.get("query", {}).get("pages", {})
     urls: list[str] = []
     for page in pages.values():
+        title = page.get("title", "")
+        if not _is_valid_photo_title(title):
+            continue
         infos = page.get("imageinfo") or []
         if not infos:
             continue
         info = infos[0]
-        mime = info.get("mime", "")
-        if mime not in ("image/jpeg", "image/png", "image/webp"):
+        if info.get("mime", "") not in ("image/jpeg", "image/png", "image/webp"):
             continue
         w = info.get("width", 0)
         h = info.get("height", 0)
-        if w < 150 or h < 150:
+        if w < 200 or h < 200:
             continue
         thumb = info.get("thumburl") or info.get("url")
         if thumb:
@@ -126,7 +189,7 @@ def download_class_wikimedia(
                 req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     raw = resp.read()
-                if len(raw) < 4000:
+                if len(raw) < 6000:
                     continue
                 md5 = hashlib.md5(raw).hexdigest()
                 if md5 in seen_md5:
@@ -166,12 +229,49 @@ def download_test_video() -> bool:
             query,
         ]
         try:
-            subprocess.run(cmd, timeout=90, check=False)
+            subprocess.run(cmd, timeout=60, check=False)
             if TEST_VIDEO_PATH.exists() and TEST_VIDEO_PATH.stat().st_size > 100_000:
                 print(f"[video] Downloaded test video to {TEST_VIDEO_PATH}")
                 return True
         except Exception as exc:
             print(f"[warn] yt-dlp failed: {exc}")
+
+    # Fallback 1: OpenCV official pedestrian street surveillance sample (vtest.avi)
+    print(f"[video] Downloading real pedestrian street clip from OpenCV samples...")
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            avi_path = Path(tmpdir) / "vtest.avi"
+            req = urllib.request.Request(OPENCV_SAMPLE_VIDEO_URL, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                avi_path.write_bytes(resp.read())
+
+            cap = cv2.VideoCapture(str(avi_path))
+            if cap.isOpened():
+                fps = cap.get(cv2.CAP_PROP_FPS) or 10.0
+                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                max_frames = int(fps * 25)  # 25-second clip
+                writer = cv2.VideoWriter(
+                    str(TEST_VIDEO_PATH),
+                    cv2.VideoWriter_fourcc(*"mp4v"),
+                    fps,
+                    (w, h),
+                )
+                count = 0
+                while count < max_frames:
+                    ret, frame = cap.read()
+                    if not ret:
+                        break
+                    writer.write(frame)
+                    count += 1
+                cap.release()
+                writer.release()
+                if TEST_VIDEO_PATH.exists() and TEST_VIDEO_PATH.stat().st_size > 100_000:
+                    print(f"[video] Saved 25s real street clip ({count} frames) -> {TEST_VIDEO_PATH}")
+                    return True
+    except Exception as exc:
+        print(f"[warn] OpenCV sample clip download failed: {exc}")
+
     return False
 
 
@@ -239,7 +339,8 @@ def main() -> None:
     if "--skip-video" not in sys.argv:
         ok = download_test_video()
         if not ok:
-            print("[video] Could not download clip via yt-dlp. Run with --fallback-video-only after prepare_dataset.py.")
+            print("[video] Could not download clip. Falling back to image-assembled clip...")
+            assemble_fallback_video()
 
 
 if __name__ == "__main__":
