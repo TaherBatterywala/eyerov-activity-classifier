@@ -80,11 +80,17 @@ def main() -> None:
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
 
+    # Prevent OpenCV + PyTorch OpenMP thread-pool contention on CPU
+    cv2.setNumThreads(1)
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     with open(args.classes, "r", encoding="utf-8") as f:
         class_names = json.load(f)
 
     model = load_model(Path(args.weights), len(class_names), device)
+    # Warm up inference runtime so initial kernel allocation doesn't skew FPS
+    with torch.inference_mode():
+        _ = model(torch.zeros(1, 3, 224, 224, device=device))
     tfm = transforms.Compose([
         transforms.Resize(256),
         transforms.CenterCrop(224),
@@ -122,7 +128,7 @@ def main() -> None:
         t0 = time.perf_counter()
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         tensor = tfm(Image.fromarray(rgb)).unsqueeze(0).to(device)
-        with torch.no_grad():
+        with torch.inference_mode():
             probs = torch.softmax(model(tensor), dim=1).squeeze(0).cpu().numpy()
         elapsed = time.perf_counter() - t0
         total_infer_time += elapsed
