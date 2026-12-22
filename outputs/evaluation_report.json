@@ -1,24 +1,24 @@
 {
   "device": "cpu",
-  "epochs_run": 9,
-  "unfreeze_last_n": 0,
-  "val_loss": 0.383,
-  "accuracy": 0.9375,
-  "macro_precision": 0.9375,
-  "macro_recall": 0.9375,
-  "macro_f1": 0.9375,
+  "epochs_run": 20,
+  "unfreeze_last_n": 3,
+  "val_loss": 0.4199,
+  "accuracy": 0.8,
+  "macro_precision": 0.803,
+  "macro_recall": 0.8,
+  "macro_f1": 0.7995,
   "per_class": {
     "standing": {
-      "precision": 0.9375,
-      "recall": 0.9375,
-      "f1": 0.9375,
-      "support": 16
+      "precision": 0.7727,
+      "recall": 0.85,
+      "f1": 0.8095,
+      "support": 20
     },
     "walking": {
-      "precision": 0.9375,
-      "recall": 0.9375,
-      "f1": 0.9375,
-      "support": 16
+      "precision": 0.8333,
+      "recall": 0.75,
+      "f1": 0.7895,
+      "support": 20
     }
   }
 }
