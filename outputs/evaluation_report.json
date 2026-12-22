@@ -2,22 +2,22 @@
   "device": "cpu",
   "epochs_run": 20,
   "unfreeze_last_n": 3,
-  "val_loss": 0.4199,
-  "accuracy": 0.8,
-  "macro_precision": 0.803,
-  "macro_recall": 0.8,
-  "macro_f1": 0.7995,
+  "val_loss": 0.1537,
+  "accuracy": 0.975,
+  "macro_precision": 0.9762,
+  "macro_recall": 0.975,
+  "macro_f1": 0.975,
   "per_class": {
     "standing": {
-      "precision": 0.7727,
-      "recall": 0.85,
-      "f1": 0.8095,
+      "precision": 0.9524,
+      "recall": 1.0,
+      "f1": 0.9756,
       "support": 20
     },
     "walking": {
-      "precision": 0.8333,
-      "recall": 0.75,
-      "f1": 0.7895,
+      "precision": 1.0,
+      "recall": 0.95,
+      "f1": 0.9744,
       "support": 20
     }
   }
