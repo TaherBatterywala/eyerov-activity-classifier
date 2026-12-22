@@ -14,6 +14,9 @@ data/raw/
 data/split/
 data/test_video.mp4
 
+# Personal study guide (kept local only, never pushed)
+MASTER.md
+
 # OS & editor files
 .DS_Store
 Thumbs.db
