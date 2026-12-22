@@ -1,0 +1,24 @@
+{
+  "device": "cpu",
+  "epochs_run": 9,
+  "unfreeze_last_n": 0,
+  "val_loss": 0.383,
+  "accuracy": 0.9375,
+  "macro_precision": 0.9375,
+  "macro_recall": 0.9375,
+  "macro_f1": 0.9375,
+  "per_class": {
+    "standing": {
+      "precision": 0.9375,
+      "recall": 0.9375,
+      "f1": 0.9375,
+      "support": 16
+    },
+    "walking": {
+      "precision": 0.9375,
+      "recall": 0.9375,
+      "f1": 0.9375,
+      "support": 16
+    }
+  }
+}
