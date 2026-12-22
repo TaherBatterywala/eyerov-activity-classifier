@@ -1,0 +1,11 @@
+torch
+torchvision
+opencv-python
+scikit-learn
+matplotlib
+seaborn
+tqdm
+pillow
+icrawler
+imagehash
+yt-dlp

@@ -1,0 +1,21 @@
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Raw & split datasets (kept out of git to stay lightweight)
+data/raw/
+data/split/
+data/test_video.mp4
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
