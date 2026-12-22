@@ -1,8 +1,9 @@
-"""Automated dataset & test video downloader (no paid APIs).
+"""Automated, strictly-SFW dataset & test video downloader (no paid APIs).
 
-Downloads ~130 distinct CC-licensed modern human photos per class (standing,
-walking) into data/raw/{class}/ using the Wikimedia Commons API with strict
-non-photo/statue/archival filtering and cross-class MD5 deduplication.
+Downloads ~130 distinct, clothed, real-world CC-licensed photos per class
+(standing, walking) from curated Wikimedia Commons categories while inspecting
+each file's title AND Wikimedia categories to reject any NSFW, anatomical,
+statue, painting, or signage images. Enforces cross-class URL & MD5 dedupe.
 
 For data/test_video.mp4:
 1. Tries yt-dlp for a short Creative Commons clip (capped at 720p).
@@ -32,43 +33,49 @@ TEST_VIDEO_PATH = ROOT / "data" / "test_video.mp4"
 
 USER_AGENT = "EyeROV-Activity-Classifier/1.0 (https://github.com/TaherBatterywala)"
 
-WIKIMEDIA_QUERIES: dict[str, list[str]] = {
+SFW_CATEGORIES: dict[str, list[str]] = {
     "standing": [
-        "man standing portrait full length",
-        "woman standing full body outdoors",
-        "person standing street portrait",
-        "police officer standing street",
-        "worker standing outdoors",
-        "tourist standing photo",
-        "athlete standing field",
-        "speaker standing stage full body",
-        "student standing campus",
-        "guard standing outdoors",
-        "man standing outdoors",
-        "woman standing outdoors",
-        "person standing park",
-        "man standing street",
-        "woman standing street",
+        "Category:People_standing",
+        "Category:Standing_people_by_location",
+        "Category:Standing_people_by_setting",
+        "Category:People_standing_by_country",
+        "Category:Groups_of_standing_people",
+        "Category:People_standing_by_continent",
     ],
     "walking": [
-        "pedestrian walking street",
-        "person walking sidewalk",
-        "man walking street",
-        "woman walking park",
-        "people walking crosswalk",
-        "hiker walking trail",
-        "commuter walking sidewalk",
-        "pedestrians walking city",
-        "tourists walking street",
-        "couple walking outdoors",
-        "woman walking street",
-        "man walking sidewalk",
-        "person walking bridge",
-        "people walking market",
+        "Category:Pedestrians",
+        "Category:People_walking_on_roads",
+        "Category:People_walking_on_sidewalks",
+        "Category:Pedestrians_by_city",
+        "Category:Pedestrians_by_country",
+        "Category:Walking",
     ],
 }
 
-BAD_TITLE_KEYWORDS = (
+# Reject any file whose title or category contains these terms (NSFW + non-photo)
+BLOCKED_TERMS = (
+    "nude",
+    "nudity",
+    "naked",
+    "naturism",
+    "naturist",
+    "erotic",
+    "porn",
+    "nsfw",
+    "topless",
+    "underwear",
+    "lingerie",
+    "swimsuit",
+    "bikini",
+    "bathing",
+    "shower",
+    "anatomy",
+    "art model",
+    "figure drawing",
+    "fetish",
+    "bodypainting",
+    "medical",
+    "corpse",
     "statue",
     "sculpture",
     "monument",
@@ -92,13 +99,18 @@ BAD_TITLE_KEYWORDS = (
     "tomb",
     "lccn",
     "vintage",
-    "museum",
     "mannequin",
     "figurine",
     "doll",
     "diagram",
     "stamp",
     "coin",
+    "in art",
+    "animation",
+    "animal",
+    "dog",
+    "horse",
+    "bird",
 )
 
 VIDEO_SEARCH_QUERIES = [
@@ -115,57 +127,88 @@ def count_images(folder: Path) -> int:
     return sum(1 for p in folder.iterdir() if p.is_file() and p.suffix.lower() in exts)
 
 
-def _is_valid_photo_title(title: str) -> bool:
-    low = title.lower()
-    return not any(tok in low for tok in BAD_TITLE_KEYWORDS)
+def _is_clean_text(text: str) -> bool:
+    low = text.lower()
+    return not any(tok in low for tok in BLOCKED_TERMS)
 
 
-def fetch_wikimedia_urls(query: str, limit: int = 50) -> list[str]:
-    params = urllib.parse.urlencode({
-        "action": "query",
-        "generator": "search",
-        "gsrsearch": query,
-        "gsrnamespace": 6,
-        "gsrlimit": limit,
-        "prop": "imageinfo",
-        "iiprop": "url|size|mime",
-        "iiurlwidth": 640,
-        "format": "json",
-    })
-    url = f"https://commons.wikimedia.org/w/api.php?{params}"
+def _api_get(params: dict[str, object]) -> dict:
+    url = f"https://commons.wikimedia.org/w/api.php?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:
-        print(f"[warn] Wikimedia search failed for '{query}': {exc}")
-        return []
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
-    pages = data.get("query", {}).get("pages", {})
+
+def list_category_members(cat_title: str, limit: int = 80) -> tuple[list[str], list[str]]:
+    """Return (subcategories, file_titles) for a Wikimedia Commons category."""
+    try:
+        data = _api_get({
+            "action": "query",
+            "list": "categorymembers",
+            "cmtitle": cat_title,
+            "cmtype": "subcat|file",
+            "cmlimit": limit,
+            "format": "json",
+        })
+    except Exception as exc:
+        print(f"[warn] Category list failed for '{cat_title}': {exc}")
+        return [], []
+
+    subcats: list[str] = []
+    files: list[str] = []
+    for item in data.get("query", {}).get("categorymembers", []):
+        title = item.get("title", "")
+        if not _is_clean_text(title):
+            continue
+        if item.get("ns") == 14:
+            subcats.append(title)
+        elif item.get("ns") == 6:
+            files.append(title)
+    return subcats, files
+
+
+def fetch_safe_urls_for_files(file_titles: list[str]) -> list[str]:
+    """Verify each file's categories & imageinfo and return safe thumbnail URLs."""
     urls: list[str] = []
-    for page in pages.values():
-        title = page.get("title", "")
-        if not _is_valid_photo_title(title):
+    for i in range(0, len(file_titles), 25):
+        batch = file_titles[i : i + 25]
+        try:
+            data = _api_get({
+                "action": "query",
+                "titles": "|".join(batch),
+                "prop": "imageinfo|categories",
+                "iiprop": "url|size|mime",
+                "iiurlwidth": 640,
+                "cllimit": 50,
+                "format": "json",
+            })
+        except Exception:
             continue
-        infos = page.get("imageinfo") or []
-        if not infos:
-            continue
-        info = infos[0]
-        if info.get("mime", "") not in ("image/jpeg", "image/png", "image/webp"):
-            continue
-        w = info.get("width", 0)
-        h = info.get("height", 0)
-        if w < 200 or h < 200:
-            continue
-        thumb = info.get("thumburl") or info.get("url")
-        if thumb:
-            urls.append(thumb)
+
+        for page in data.get("query", {}).get("pages", {}).values():
+            title = page.get("title", "")
+            if not _is_clean_text(title):
+                continue
+            cats = " ".join(c.get("title", "") for c in page.get("categories", []))
+            if not _is_clean_text(cats):
+                continue
+            infos = page.get("imageinfo") or []
+            if not infos:
+                continue
+            info = infos[0]
+            if info.get("mime", "") not in ("image/jpeg", "image/png", "image/webp"):
+                continue
+            if info.get("width", 0) < 200 or info.get("height", 0) < 200:
+                continue
+            thumb = info.get("thumburl") or info.get("url")
+            if thumb:
+                urls.append(thumb)
     return urls
 
 
-def download_class_wikimedia(
+def download_class_sfw(
     class_name: str,
-    queries: list[str],
+    root_categories: list[str],
     seen_urls: set[str],
     seen_md5: set[str],
     target: int = TARGET_RAW_PER_CLASS,
@@ -174,11 +217,25 @@ def download_class_wikimedia(
     out_dir.mkdir(parents=True, exist_ok=True)
     saved = count_images(out_dir)
 
-    for query in queries:
-        if saved >= target:
-            break
-        print(f"[download] ({class_name}) Wikimedia: '{query}' (have {saved}/{target})...")
-        urls = fetch_wikimedia_urls(query, limit=50)
+    queue = list(root_categories)
+    visited_cats: set[str] = set()
+
+    while queue and saved < target:
+        cat = queue.pop(0)
+        if cat in visited_cats or not _is_clean_text(cat):
+            continue
+        visited_cats.add(cat)
+
+        subcats, files = list_category_members(cat, limit=80)
+        for sc in subcats:
+            if sc not in visited_cats and len(visited_cats) + len(queue) < 40:
+                queue.append(sc)
+
+        if not files:
+            continue
+
+        print(f"[download] ({class_name}) {cat} -> {len(files)} files (have {saved}/{target})...")
+        urls = fetch_safe_urls_for_files(files)
         for url in urls:
             if saved >= target:
                 break
@@ -202,7 +259,7 @@ def download_class_wikimedia(
             except Exception:
                 continue
 
-    print(f"[download] {class_name}: total raw images = {saved}")
+    print(f"[download] {class_name}: total SFW raw images = {saved}")
 
 
 def download_test_video() -> bool:
@@ -236,8 +293,7 @@ def download_test_video() -> bool:
         except Exception as exc:
             print(f"[warn] yt-dlp failed: {exc}")
 
-    # Fallback 1: OpenCV official pedestrian street surveillance sample (vtest.avi)
-    print(f"[video] Downloading real pedestrian street clip from OpenCV samples...")
+    print("[video] Downloading real pedestrian street clip from OpenCV samples...")
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
             avi_path = Path(tmpdir) / "vtest.avi"
@@ -250,7 +306,7 @@ def download_test_video() -> bool:
                 fps = cap.get(cv2.CAP_PROP_FPS) or 10.0
                 w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
                 h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                max_frames = int(fps * 25)  # 25-second clip
+                max_frames = int(fps * 25)
                 writer = cv2.VideoWriter(
                     str(TEST_VIDEO_PATH),
                     cv2.VideoWriter_fourcc(*"mp4v"),
@@ -333,8 +389,8 @@ def main() -> None:
 
     seen_urls: set[str] = set()
     seen_md5: set[str] = set()
-    for cls, queries in WIKIMEDIA_QUERIES.items():
-        download_class_wikimedia(cls, queries, seen_urls, seen_md5, TARGET_RAW_PER_CLASS)
+    for cls, cats in SFW_CATEGORIES.items():
+        download_class_sfw(cls, cats, seen_urls, seen_md5, TARGET_RAW_PER_CLASS)
 
     if "--skip-video" not in sys.argv:
         ok = download_test_video()
