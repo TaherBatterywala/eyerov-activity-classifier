@@ -15,7 +15,7 @@ flowchart LR
     C --> D["train.py<br/>MobileNetV2 (last 3 blocks)<br/>AdamW + CosineAnnealingLR"]
     D --> E["models/best_model.pth<br/>models/class_names.json"]
     D --> F["outputs/evaluation_report.json<br/>training_curves.png & confusion_matrix.png"]
-    E --> G["inference_video.py<br/>cv2.setNumThreads(1) + deque(12)<br/>50.83 FPS CPU"]
+    C --> G["inference_video.py<br/>cv2.setNumThreads(1) + deque(12)<br/>47.41 FPS CPU"]
     H["data/test_video.mp4<br/>(OpenCV vtest.avi 25s street clip)"] --> G
     G --> I["outputs/output_demo.mp4"]
 ```
@@ -49,14 +49,14 @@ eyerov-activity-classifier/
 
 ## Automated Dataset Pipeline & Leakage Prevention
 
-1. **Acquisition (`scripts/download_data.py`)**: Automatically queries the **Wikimedia Commons API** across diverse `standing` and `walking` queries with zero paid APIs. Filters out non-photographic/statue/archival titles (`statue`, `sculpture`, `painting`, `sign`, etc.) and enforces cross-class URL and MD5 deduplication at download time.
+1. **Acquisition (`scripts/download_data.py`)**: Automatically queries curated SFW **Wikimedia Commons categories** (`Category:People_standing`, `Category:Pedestrians`, `Category:People_walking_on_roads`, `Category:People_walking_on_sidewalks`, etc.) with zero paid APIs. Inspects every file's title and Wikimedia categories against a strict SFW/non-photo blocklist and enforces cross-class URL and MD5 deduplication at download time.
 2. **Cleanup & Splitting (`scripts/prepare_dataset.py`)**: Removes corrupt, tiny (`<100x100`), non-RGB-convertible, and perceptually duplicate images (`imagehash.phash`, Hamming distance `<= 4`) **across both classes** to prevent cross-class or train/val leakage.
-   - An initial `icrawler` Bing crawl returned 48 identical MD5 images across both classes; switching to Wikimedia Commons with cross-class MD5 + pHash deduplication eliminated that leakage completely.
+   - An initial `icrawler` Bing crawl returned 48 identical MD5 images across both classes, and generic text search returned unwanted archival/non-street noise; switching to curated SFW Wikimedia Commons categories with category-level filtering + MD5/pHash deduplication eliminated both issues completely.
 3. **Final Balanced Dataset Counts (`seed=42`)**:
-   - Raw cleaned pool: `101` standing (`dup=29`), `123` walking (`dup=7`), `corrupt=0`, `small=0`
+   - Raw cleaned pool: `130` standing (`dup=0`), `130` walking (`dup=0`), `corrupt=0`, `small=0`
    - `train`: `80` standing, `80` walking (**160 total**)
    - `val`: `20` standing, `20` walking (**40 total**)
-   - **Total**: **200** unique, verified RGB images (**100 per class**)
+   - **Total**: **200** unique, verified SFW RGB images (**100 per class**)
 
 ## Model Rationale: MobileNetV2
 
@@ -73,14 +73,14 @@ From [`outputs/evaluation_report.json`](outputs/evaluation_report.json) (20 epoc
 
 | Metric | Standing | Walking | Macro Avg |
 | :--- | :---: | :---: | :---: |
-| **Precision** | 0.7727 | 0.8333 | **0.8030** |
-| **Recall** | 0.8500 | 0.7500 | **0.8000** |
-| **F1-score** | 0.8095 | 0.7895 | **0.7995** |
+| **Precision** | 0.9524 | 1.0000 | **0.9762** |
+| **Recall** | 1.0000 | 0.9500 | **0.9750** |
+| **F1-score** | 0.9756 | 0.9744 | **0.9750** |
 | **Support** | 20 | 20 | 40 |
 
-- **Validation Accuracy**: **80.00%** (`32 / 40`)
-- **Validation Loss**: **0.4199**
-- **Confusion Matrix Counts**: Standing→Standing `17`, Standing→Walking `3`, Walking→Standing `5`, Walking→Walking `15`.
+- **Validation Accuracy**: **97.50%** (`39 / 40`)
+- **Validation Loss**: **0.1537**
+- **Confusion Matrix Counts**: Standing→Standing `20`, Standing→Walking `0`, Walking→Standing `1`, Walking→Walking `19`.
 
 ![Training Curves](outputs/training_curves.png)
 
@@ -90,10 +90,10 @@ From [`outputs/evaluation_report.json`](outputs/evaluation_report.json) (20 epoc
 
 `scripts/inference_video.py` averages softmax probabilities across a sliding `collections.deque(maxlen=smooth_window)` (default `12`) to suppress frame-to-frame flicker and overlays a color-coded class banner, smoothed confidence %, live FPS, and frame timestamp.
 
-- **Performance engineering**: Profiling revealed OpenCV's internal thread pool and PyTorch's OpenMP threads were thrashing on CPU (`3.99 FPS`). Adding `cv2.setNumThreads(1)`, `torch.inference_mode()`, and a 1-frame warmup boosted CPU throughput by **~12.7x** to **50.83 FPS**.
+- **Performance engineering**: Profiling revealed OpenCV's internal thread pool and PyTorch's OpenMP threads were thrashing on CPU (`3.99 FPS`). Adding `cv2.setNumThreads(1)`, `torch.inference_mode()`, and a 1-frame warmup boosted CPU throughput by **~11.9x** to **47.41 FPS**.
 - **Demo Run (`data/test_video.mp4` — 25s OpenCV pedestrian street clip `vtest.avi` -> `outputs/output_demo.mp4`)**:
   - **Total Frames**: `250`
-  - **Average Inference FPS (CPU)**: **50.83 FPS**
+  - **Average Inference FPS (CPU)**: **47.41 FPS**
   - **Class Distribution**: Standing `0 frames (0.0%)`, Walking `250 frames (100.0%)` (continuous street pedestrian motion across the frame)
 
 ## Automated Verification (`tests/test_pipeline.py`)
@@ -112,7 +112,7 @@ test_output_demo_video_is_readable ... ok
 test_temporal_smoothing_stabilizes_spike ... ok
 
 ----------------------------------------------------------------------
-Ran 7 tests in 0.576s
+Ran 7 tests in 0.473s
 
 OK
 ```
